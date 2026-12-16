@@ -2,12 +2,12 @@ use std::{str::FromStr, sync::Arc};
 
 use axum::{extract::Path, http::StatusCode, Extension};
 use axum_jsonschema::Json;
-use redis::aio::ConnectionManager;
 use schemars::JsonSchema;
 
 use crate::{
     analytics::Analytics,
     observability,
+    store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus, REQ_STATUS_PREFIX,
     },
@@ -42,11 +42,20 @@ type PollResult = (
 )]
 pub(super) async fn handler(
     Path(request_id): Path<String>,
-    Extension(mut redis): Extension<ConnectionManager>,
+    Extension(stores): Extension<Stores>,
     Extension(analytics): Extension<Option<Arc<Analytics>>>,
 ) -> Result<Json<Response>, StatusCode> {
     let request_id = request_id.to_lowercase();
     validate_request_id(&request_id)?;
+    let mut redis = stores
+        .locate(
+            "response.get",
+            &[
+                format!("{REQ_STATUS_PREFIX}{request_id}"),
+                format!("{RES_PREFIX}{request_id}"),
+            ],
+        )
+        .await?;
 
     // Read the correlation key without consuming it while the response is
     // still being polled. Successful response delivery cleans it up below.

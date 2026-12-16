@@ -4,11 +4,12 @@ use axum::{
     Extension,
 };
 use axum_jsonschema::Json;
-use redis::{aio::ConnectionManager, AsyncCommands};
+use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
     observability::{self, IdkitFlowId},
+    store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
         EXPIRE_AFTER_SECONDS, REQ_STATUS_PREFIX,
@@ -54,11 +55,14 @@ pub(super) struct RequestResponse {
 )]
 pub(super) async fn handler(
     Path(request_id): Path<String>,
-    Extension(mut redis): Extension<ConnectionManager>,
+    Extension(stores): Extension<Stores>,
     headers: HeaderMap,
 ) -> Result<Json<RequestResponse>, StatusCode> {
     let request_id = request_id.to_lowercase();
     validate_request_id(&request_id)?;
+    let mut redis = stores
+        .locate("request.get", &[format!("{REQ_PREFIX}{request_id}")])
+        .await?;
 
     let mut pipe = redis::pipe();
     pipe.atomic()
