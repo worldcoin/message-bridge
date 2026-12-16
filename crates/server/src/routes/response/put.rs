@@ -27,6 +27,7 @@ pub(super) async fn handler(
 ) -> Result<StatusCode, StatusCode> {
     let request_id = request_id.to_lowercase();
     validate_request_id(&request_id)?;
+    // The response must land next to the request status, where `GET /response` finds it.
     let mut redis = stores
         .locate(
             "response.put",

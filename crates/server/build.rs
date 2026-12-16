@@ -14,7 +14,7 @@ fn get_git_rev() -> Option<String> {
 }
 
 fn get_compile_date() -> String {
-    jiff::Timestamp::now().to_string()
+    jiff::Timestamp::now().to_string().replace('Z', "+00:00")
 }
 
 fn main() {

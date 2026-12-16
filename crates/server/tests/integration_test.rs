@@ -171,6 +171,33 @@ async fn test_get_response() {
 }
 
 #[tokio::test]
+async fn test_legacy_tracking_receipt_is_ignored() {
+    let app = common::test_app().await;
+    let request_id = fresh_id();
+    let request = json!({
+        "request_id": request_id,
+        "iv": "request-iv",
+        "payload": "request-payload",
+    });
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
+
+    let response = json!({
+        "iv": "response-iv",
+        "payload": "response-payload",
+        "tracking_receipt": "legacy-receipt",
+    });
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+
+    let (status, body) = common::get(&app, &response_url).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["response"]["iv"], "response-iv");
+    assert_eq!(body["response"]["payload"], "response-payload");
+    assert!(body["response"].get("tracking_receipt").is_none());
+}
+
+#[tokio::test]
 async fn test_get_response_cleans_up_status_left_by_partial_put() {
     let app = common::test_app().await;
     let request_id = fresh_id();
