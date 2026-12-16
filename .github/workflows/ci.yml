@@ -78,9 +78,9 @@ jobs:
         run: |
           # Exercise the deployed telemetry initialization path during startup.
           docker run -d --network host --env-file .env.example \
-            -e TELEMETRY_PRESET=datadog \
-            -e TELEMETRY_SERVICE_NAME=wallet-bridge \
-            -e TELEMETRY_DATADOG_ENDPOINT=http://localhost:8126 \
+            -e DD_SERVICE=wallet-bridge \
+            -e DD_TRACE_AGENT_URL=http://localhost:8126 \
+            -e OTEL_METRICS_EXPORTER=statsd \
             --name message-bridge-ci-container message-bridge-ci:latest
 
           # Wait for the application to start

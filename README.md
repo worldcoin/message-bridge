@@ -43,13 +43,13 @@ deployment that relays full-size WIP-109 registration responses (about 20 MiB) n
 accept bodies of that size too. Stored responses live in Redis for the session TTL, so size
 Redis for the limit before raising it.
 
-Response uploads may include an optional `tracking_receipt` alongside `iv` and
-`payload`. The receipt remains opaque, expires with the response, and is never
-returned to the response consumer. When `ANALYTICS_CALLBACK_URL` is set, the bridge
-sends the receipt to that URL after the response is dequeued and decoded. Leave the variable unset to disable
-callbacks; a configured URL must be valid (an empty value is invalid). Analytics
-delivery is best-effort and never blocks response delivery. Operational metrics
-and tracing remain enabled independently of callbacks.
+High-level request and response lifecycle metrics are emitted through
+[`telemetry-batteries`](https://github.com/worldcoin/telemetry-batteries). Set
+`OTEL_METRICS_EXPORTER=statsd` to export them to StatsD; metrics are disabled by default.
+Set `DD_SERVICE=wallet-bridge` to preserve the existing Datadog service name and export traces.
+Use `DD_AGENT_HOST` or
+`DD_TRACE_AGENT_URL` to select the Datadog agent. `DD_ENV` and `DD_VERSION` add the
+corresponding tags. These replace the `TELEMETRY_*` variables used by telemetry-batteries 0.4.
 
 ## Moving to a new Redis
 
@@ -61,7 +61,9 @@ Order the rollout so that no bridge serving traffic reads only one Redis while a
 
 1. Run every bridge with `REDIS_URL` set to the old Redis and `REDIS_FALLBACK_URL` set to the new one.
 2. Swap the two values. During the rolling deploy each bridge reads both, so it finds every request wherever it was created. Two `POST /request` calls with the same client-supplied `request_id`, made concurrently to bridges on either side of the swap, never both succeed; both may answer `409`. Concurrent staging `PUT /request` upserts of one id on either side can still store it twice.
-3. Once no bridge writes to the old Redis, wait `3 * EXPIRE_AFTER_SECONDS` (45 minutes), the longest a request and its response can wait for delivery, then unset `REDIS_FALLBACK_URL`. Correlation keys used only for telemetry can outlive this window.
+3. Once no bridge writes to the old Redis, wait `3 * EXPIRE_AFTER_SECONDS` (45 minutes),
+   so a request created just before the cutover can wait for retrieval, processing, and
+   response delivery, before unsetting `REDIS_FALLBACK_URL`.
 
 If the old bridges cannot reach the new Redis, step 1 is impossible: move traffic from the old bridges to the new ones in one switch instead, since an old bridge answers `404` for requests created in the new Redis and does not see them when checking a client-supplied `request_id`. Let requests already in flight on the old bridges finish before the new ones take traffic.
 
