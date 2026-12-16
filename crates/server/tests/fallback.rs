@@ -72,17 +72,6 @@ async fn session_keys(redis: &mut ConnectionManager, request_id: &str) -> u64 {
         .expect("count session keys")
 }
 
-async fn correlation_keys(redis: &mut ConnectionManager, request_id: &str) -> u64 {
-    redis
-        .exists(&[
-            format!("flow:{request_id}"),
-            format!("supports_flow_telemetry:{request_id}"),
-            format!("client_name:{request_id}"),
-        ])
-        .await
-        .expect("count correlation keys")
-}
-
 #[tokio::test]
 async fn request_created_in_fallback_completes_through_new_bridge() {
     let mut c = cutover().await;
@@ -98,9 +87,6 @@ async fn request_created_in_fallback_completes_through_new_bridge() {
     assert_eq!(status, 200);
     let body: Value = serde_json::from_str(&body).expect("GET /request returns JSON");
     assert_eq!(body["payload"], "request_payload");
-    assert_eq!(correlation_keys(&mut c.old, &request_id).await, 3);
-    assert_eq!(correlation_keys(&mut c.new, &request_id).await, 0);
-
     // Single use holds across both stores.
     assert_eq!(common::get(&c.new_bridge, &request_route).await.0, 404);
     assert_eq!(common::get(&c.old_bridge, &request_route).await.0, 404);
@@ -124,7 +110,6 @@ async fn request_created_in_fallback_completes_through_new_bridge() {
     assert_eq!(common::get(&c.new_bridge, &response_route).await.0, 404);
     assert_eq!(common::get(&c.old_bridge, &response_route).await.0, 404);
     assert_eq!(session_keys(&mut c.old, &request_id).await, 0);
-    assert_eq!(correlation_keys(&mut c.old, &request_id).await, 0);
 }
 
 #[tokio::test]

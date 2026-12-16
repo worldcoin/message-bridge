@@ -1,25 +1,12 @@
 use aide::axum::{routing::get, ApiRouter};
 use axum::{extract::DefaultBodyLimit, http::Method};
-use schemars::JsonSchema;
 use tower_http::cors::{AllowHeaders, Any, CorsLayer};
-
-use crate::utils::RequestPayload;
 
 mod get;
 mod head;
 mod put;
 
 pub(super) const RES_PREFIX: &str = "res:";
-
-#[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
-pub(super) struct StoredResponse {
-    #[serde(flatten)]
-    pub(super) payload: RequestPayload,
-    /// Opaque analytics receipt supplied by the response producer. Stored
-    /// temporarily, but never returned to the response consumer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) tracking_receipt: Option<String>,
-}
 
 pub fn handler(response_body_limit: usize) -> ApiRouter {
     let cors = CorsLayer::new()

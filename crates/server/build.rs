@@ -1,4 +1,3 @@
-use chrono::prelude::{DateTime, Utc};
 use std::process::Command;
 
 fn get_git_rev() -> Option<String> {
@@ -15,9 +14,7 @@ fn get_git_rev() -> Option<String> {
 }
 
 fn get_compile_date() -> String {
-    let system_time = std::time::SystemTime::now();
-    let date_time: DateTime<Utc> = system_time.into();
-    format!("{}", date_time.format("%+"))
+    jiff::Timestamp::now().to_string()
 }
 
 fn main() {

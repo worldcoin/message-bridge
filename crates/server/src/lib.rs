@@ -5,10 +5,8 @@ use std::sync::Arc;
 use aide::openapi::{Info, License, OpenApi};
 use axum::{extract::DefaultBodyLimit, Extension};
 
-pub mod analytics;
-use crate::{analytics::Analytics, store::Stores, utils::AppOverrides};
+use crate::{store::Stores, utils::AppOverrides};
 
-pub(crate) mod observability;
 pub mod routes;
 pub mod server;
 pub mod store;
@@ -36,7 +34,6 @@ pub const MAX_RESPONSE_BODY_LIMIT: usize = 64 * 1024 * 1024;
 pub fn app(
     stores: impl Into<Stores>,
     app_overrides: Arc<AppOverrides>,
-    analytics: Option<Arc<Analytics>>,
     response_body_limit: usize,
 ) -> axum::Router {
     let mut openapi = OpenApi {
@@ -59,7 +56,6 @@ pub fn app(
         .finish_api(&mut openapi)
         .layer(Extension::<Stores>(stores.into()))
         .layer(Extension(app_overrides))
-        .layer(Extension(analytics))
         .layer(Extension(openapi))
         .layer(DefaultBodyLimit::max(DEFAULT_BODY_LIMIT))
 }

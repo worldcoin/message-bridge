@@ -9,7 +9,6 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request};
 use http_body_util::BodyExt;
-use message_bridge::analytics::Analytics;
 use message_bridge::store::Stores;
 use message_bridge::utils::{AppOverride, AppOverrides};
 use message_bridge::{app, DEFAULT_BODY_LIMIT};
@@ -74,7 +73,6 @@ pub async fn test_app_with_response_body_limit(response_body_limit: usize) -> ax
     app(
         redis_connection().await,
         Arc::new(fixture_overrides()),
-        None,
         response_body_limit,
     )
 }
@@ -87,21 +85,6 @@ pub fn test_app_with_stores(
     app(
         Stores::new(primary, fallback),
         Arc::new(fixture_overrides()),
-        None,
-        DEFAULT_BODY_LIMIT,
-    )
-}
-
-pub async fn test_app_with_analytics(callback_url: &str) -> axum::Router {
-    let url = callback_url
-        .parse()
-        .expect("test analytics URL must be valid");
-    let analytics = Analytics::new(url).expect("test analytics client must build");
-
-    app(
-        redis_connection().await,
-        Arc::new(fixture_overrides()),
-        Some(Arc::new(analytics)),
         DEFAULT_BODY_LIMIT,
     )
 }

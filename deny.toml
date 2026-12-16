@@ -12,7 +12,6 @@ confidence-threshold = 1.0
 # List of explicitly allowed licenses
 # See https://spdx.org/licenses/ for list of possible licenses
 allow = [
-    "0BSD",
     "Apache-2.0 WITH LLVM-exception",
     "Apache-2.0",
     "BSD-2-Clause",
@@ -23,7 +22,6 @@ allow = [
     "ISC",
     "MIT",
     "MIT-0", # borrow-or-share, via axum-jsonschema.
-    "MPL-2.0", # File-level copyleft; transitive through telemetry-batteries.
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
