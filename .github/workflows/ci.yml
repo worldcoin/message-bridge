@@ -144,3 +144,8 @@ jobs:
 
       - name: Run integration tests
         run: cargo test --workspace --all-features
+
+      - name: Run fallback tests with staging routes
+        run: cargo test -p message-bridge --all-features --test fallback
+        env:
+          ENVIRONMENT: staging

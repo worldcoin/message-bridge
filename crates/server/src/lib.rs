@@ -4,14 +4,14 @@ use std::sync::Arc;
 
 use aide::openapi::{Info, License, OpenApi};
 use axum::{extract::DefaultBodyLimit, Extension};
-use redis::aio::ConnectionManager;
 
 pub mod analytics;
-use crate::{analytics::Analytics, utils::AppOverrides};
+use crate::{analytics::Analytics, store::Stores, utils::AppOverrides};
 
 pub(crate) mod observability;
 pub mod routes;
 pub mod server;
+pub mod store;
 pub mod utils;
 
 #[cfg(feature = "test-util")]
@@ -34,7 +34,7 @@ pub const MAX_RESPONSE_BODY_LIMIT: usize = 64 * 1024 * 1024;
 /// Tests drive the returned router in-process with `tower::ServiceExt::oneshot`,
 /// so no separately-running bridge is required.
 pub fn app(
-    redis: ConnectionManager,
+    stores: impl Into<Stores>,
     app_overrides: Arc<AppOverrides>,
     analytics: Option<Arc<Analytics>>,
     response_body_limit: usize,
@@ -57,7 +57,7 @@ pub fn app(
 
     routes::handler(response_body_limit)
         .finish_api(&mut openapi)
-        .layer(Extension(redis))
+        .layer(Extension::<Stores>(stores.into()))
         .layer(Extension(app_overrides))
         .layer(Extension(analytics))
         .layer(Extension(openapi))

@@ -1,23 +1,29 @@
 use axum::{extract::Path, http::StatusCode, Extension};
 use axum_jsonschema::Json;
-use redis::{aio::ConnectionManager, AsyncCommands};
+use redis::AsyncCommands;
 
-use crate::utils::{
-    handle_redis_error, validate_request_id, RequestPayload, RequestStatus, EXPIRE_AFTER_SECONDS,
-    REQ_STATUS_PREFIX,
+use crate::{
+    store::Stores,
+    utils::{
+        handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
+        EXPIRE_AFTER_SECONDS, REQ_STATUS_PREFIX,
+    },
 };
 
-use super::REQ_PREFIX;
+use super::{session_keys, REQ_PREFIX};
 
 /// Create a new request by ID idempotently — retries succeed, even if the
 /// request exists. Only enabled in staging.
 pub(super) async fn handler(
     Path(request_id): Path<String>,
-    Extension(mut redis): Extension<ConnectionManager>,
+    Extension(stores): Extension<Stores>,
     Json(request): Json<RequestPayload>,
 ) -> Result<StatusCode, StatusCode> {
     let request_id = request_id.to_lowercase();
     validate_request_id(&request_id)?;
+    let mut redis = stores
+        .locate("request.put", &session_keys(&request_id))
+        .await?;
 
     redis
         .set_ex::<_, _, ()>(

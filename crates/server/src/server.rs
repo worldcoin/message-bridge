@@ -1,9 +1,8 @@
 use std::{env, net::SocketAddr, sync::Arc};
 
-use redis::aio::ConnectionManager;
 use tokio::{net::TcpListener, signal};
 
-use crate::{analytics::Analytics, utils::AppOverrides};
+use crate::{analytics::Analytics, store::Stores, utils::AppOverrides};
 
 /// Bind the configured address and serve the bridge until a shutdown signal.
 ///
@@ -12,12 +11,12 @@ use crate::{analytics::Analytics, utils::AppOverrides};
 /// Panics if `PORT` is set but not parseable as a port, if binding the TCP
 /// listener fails, or if the server exits with an error.
 pub async fn start(
-    redis: ConnectionManager,
+    stores: impl Into<Stores>,
     app_overrides: Arc<AppOverrides>,
     analytics: Option<Arc<Analytics>>,
     response_body_limit: usize,
 ) {
-    let router = crate::app(redis, app_overrides, analytics, response_body_limit);
+    let router = crate::app(stores, app_overrides, analytics, response_body_limit);
 
     let address = SocketAddr::from((
         [0, 0, 0, 0],

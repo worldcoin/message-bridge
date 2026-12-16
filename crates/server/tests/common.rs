@@ -10,9 +10,10 @@ use axum::body::Body;
 use axum::http::{Method, Request};
 use http_body_util::BodyExt;
 use message_bridge::analytics::Analytics;
+use message_bridge::store::Stores;
 use message_bridge::utils::{AppOverride, AppOverrides};
 use message_bridge::{app, DEFAULT_BODY_LIMIT};
-use redis::aio::ConnectionManager;
+use redis::{aio::ConnectionManager, IntoConnectionInfo};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -35,9 +36,29 @@ fn fixture_overrides() -> AppOverrides {
     overrides
 }
 
+fn redis_url() -> String {
+    std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string())
+}
+
 pub async fn redis_connection() -> ConnectionManager {
-    let url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
-    let client = redis::Client::open(url).expect("REDIS_URL must be a valid Redis URL");
+    let client = redis::Client::open(redis_url()).expect("REDIS_URL must be a valid Redis URL");
+    connect(client).await
+}
+
+/// A second Redis for fallback tests: the next logical database on the same server.
+pub async fn fallback_redis_connection() -> ConnectionManager {
+    let info = redis_url()
+        .into_connection_info()
+        .expect("REDIS_URL must be a valid Redis URL");
+    // Flipping the low bit stays within the 16 default databases whatever REDIS_URL picks.
+    let db = info.redis_settings().db() ^ 1;
+    let info = info
+        .clone()
+        .set_redis_settings(info.redis_settings().clone().set_db(db));
+    connect(redis::Client::open(info).expect("fallback Redis URL must be valid")).await
+}
+
+async fn connect(client: redis::Client) -> ConnectionManager {
     ConnectionManager::new(client).await.expect(
         "integration tests need a running Redis — start one with \
          `docker-compose -f docker-compose.test.yml up -d` (see README \"Testing\")",
@@ -55,6 +76,19 @@ pub async fn test_app_with_response_body_limit(response_body_limit: usize) -> ax
         Arc::new(fixture_overrides()),
         None,
         response_body_limit,
+    )
+}
+
+/// A bridge whose primary is `primary` and whose fallback is `fallback`.
+pub fn test_app_with_stores(
+    primary: ConnectionManager,
+    fallback: Option<ConnectionManager>,
+) -> axum::Router {
+    app(
+        Stores::new(primary, fallback),
+        Arc::new(fixture_overrides()),
+        None,
+        DEFAULT_BODY_LIMIT,
     )
 }
 
@@ -136,4 +170,8 @@ pub async fn post(app: &axum::Router, route: &str, body: &Value) -> (u16, String
 
 pub async fn put(app: &axum::Router, route: &str, body: &Value) -> (u16, String) {
     send(app, Method::PUT, route, Some(body), &[]).await
+}
+
+pub async fn head(app: &axum::Router, route: &str) -> u16 {
+    send(app, Method::HEAD, route, None, &[]).await.0
 }

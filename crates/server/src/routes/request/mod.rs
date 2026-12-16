@@ -7,12 +7,30 @@ use aide::axum::{
 use axum::http::Method;
 use tower_http::cors::{AllowHeaders, Any, CorsLayer};
 
+use crate::utils::REQ_STATUS_PREFIX;
+
 mod get;
 mod head;
 mod post;
 mod put;
 
 pub(super) const REQ_PREFIX: &str = "req:";
+
+/// Reserves a client-supplied `request_id` while `POST /request` checks the fallback.
+const CLAIM_PREFIX: &str = "req:claim:";
+
+/// Outlives the fallback lookup and the publish that follow a claim, so a dropped request
+/// blocks its id only briefly.
+const CLAIM_EXPIRE_AFTER_SECONDS: u64 = 10;
+
+/// Every key a session can hold.
+fn session_keys(request_id: &str) -> [String; 3] {
+    [
+        format!("{REQ_PREFIX}{request_id}"),
+        format!("{REQ_STATUS_PREFIX}{request_id}"),
+        format!("{}{request_id}", super::response::RES_PREFIX),
+    ]
+}
 
 /// Deployment environment, as far as the request routes care.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

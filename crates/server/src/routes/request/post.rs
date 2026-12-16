@@ -8,13 +8,14 @@ use uuid::Uuid;
 
 use crate::{
     observability,
+    store::Stores,
     utils::{
         handle_redis_error, validate_request_id, AppOverrides, RequestPayload, RequestStatus,
         EXPIRE_AFTER_SECONDS, REQ_STATUS_PREFIX,
     },
 };
 
-use super::REQ_PREFIX;
+use super::{session_keys, CLAIM_EXPIRE_AFTER_SECONDS, CLAIM_PREFIX, REQ_PREFIX};
 
 #[derive(Debug, serde::Deserialize, JsonSchema)]
 pub(super) struct CreateRequestBody {
@@ -79,7 +80,7 @@ pub(super) struct RequestCreatedPayload {
     )
 )]
 pub(super) async fn handler(
-    Extension(mut redis): Extension<ConnectionManager>,
+    Extension(stores): Extension<Stores>,
     Extension(app_overrides): Extension<Arc<AppOverrides>>,
     Json(body): Json<CreateRequestBody>,
 ) -> Result<Json<RequestCreatedPayload>, StatusCode> {
@@ -90,19 +91,52 @@ pub(super) async fn handler(
         supports_app_overrides,
     } = body;
 
-    let request_id = match request_id {
+    let (request_id, client_supplied) = match request_id {
         Some(id) => {
             let id = id.to_lowercase();
             validate_request_id(&id)?;
-            id
+            (id, true)
         }
-        None => Uuid::new_v4().to_string(),
+        None => (Uuid::new_v4().to_string(), false),
     };
+    let mut redis = stores.primary();
 
     let payload = RequestPayload::new(iv, payload);
     let payload_bytes =
         serde_json::to_vec(&payload).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    let claimed = client_supplied && stores.has_fallback();
+    if claimed {
+        claim_unless_taken_in_fallback(&stores, &mut redis, &request_id).await?;
+    }
+    let published = publish(&mut redis, &request_id, payload_bytes).await;
+    if claimed {
+        // The session's own keys now keep the id taken.
+        release_claim(&mut redis, &request_id).await;
+    }
+    published?;
+
+    if let Err(outcome) = observability::mint_and_store_idkit_flow_id(&mut redis, &request_id).await
+    {
+        tracing::warn!(outcome, "Failed to mint and store IDKit flow ID");
+    }
+
+    // supports_flow_telemetry/client_name are reported on GET /request/:id
+    // instead — the RP calling POST has no way to know either.
+    telemetry_batteries::reexports::metrics::counter!("message_bridge.request_created")
+        .increment(1);
+
+    Ok(Json(RequestCreatedPayload {
+        request_id,
+        app_overrides: select_response_overrides(supports_app_overrides, &app_overrides),
+    }))
+}
+
+async fn publish(
+    redis: &mut ConnectionManager,
+    request_id: &str,
+    payload_bytes: Vec<u8>,
+) -> Result<(), StatusCode> {
     let options = SetOptions::default()
         .conditional_set(ExistenceCheck::NX)
         .with_expiration(SetExpiry::EX(EXPIRE_AFTER_SECONDS));
@@ -123,22 +157,55 @@ pub(super) async fn handler(
             EXPIRE_AFTER_SECONDS,
         )
         .await
-        .map_err(handle_redis_error)?;
+        .map_err(handle_redis_error)
+}
 
-    if let Err(outcome) = observability::mint_and_store_idkit_flow_id(&mut redis, &request_id).await
-    {
-        tracing::warn!(outcome, "Failed to mint and store IDKit flow ID");
+/// Reserve a client-supplied `request_id` in the primary, unless a session in the
+/// fallback already uses it, even one whose request was consumed.
+///
+/// The reservation comes before the check, and is a key `GET /request` cannot consume: a
+/// bridge whose primary is this one's fallback reserves there first too, so of two bridges
+/// creating one id at once, at least one sees the other's reservation.
+async fn claim_unless_taken_in_fallback(
+    stores: &Stores,
+    redis: &mut ConnectionManager,
+    request_id: &str,
+) -> Result<(), StatusCode> {
+    let options = SetOptions::default()
+        .conditional_set(ExistenceCheck::NX)
+        .with_expiration(SetExpiry::EX(CLAIM_EXPIRE_AFTER_SECONDS));
+    let claimed: Option<String> = redis
+        .set_options(format!("{CLAIM_PREFIX}{request_id}"), 1, options)
+        .await
+        .map_err(handle_redis_error)?;
+    if claimed.is_none() {
+        return Err(StatusCode::CONFLICT);
     }
 
-    // supports_flow_telemetry/client_name are reported on GET /request/:id
-    // instead — the RP calling POST has no way to know either.
-    telemetry_batteries::reexports::metrics::counter!("message_bridge.request_created")
-        .increment(1);
+    let [request, status, response] = session_keys(request_id);
+    let claim = format!("{CLAIM_PREFIX}{request_id}");
+    let taken = stores
+        .exists_in_fallback("request.post", &[request, status, response, claim])
+        .await;
+    if matches!(taken, Ok(false)) {
+        return Ok(());
+    }
+    release_claim(redis, request_id).await;
+    Err(match taken {
+        Err(status) => status,
+        Ok(_) => StatusCode::CONFLICT,
+    })
+}
 
-    Ok(Json(RequestCreatedPayload {
-        request_id,
-        app_overrides: select_response_overrides(supports_app_overrides, &app_overrides),
-    }))
+/// Only `POST /request` writes reservations, and only with NX, so the reservation being
+/// released is always this request's own.
+async fn release_claim(redis: &mut ConnectionManager, request_id: &str) {
+    if let Err(e) = redis
+        .del::<_, ()>(format!("{CLAIM_PREFIX}{request_id}"))
+        .await
+    {
+        tracing::error!("Failed to release a request id reservation: {e}");
+    }
 }
 
 /// Pick the overrides to echo back on `POST /request`: the configured map for

@@ -51,6 +51,22 @@ callbacks; a configured URL must be valid (an empty value is invalid). Analytics
 delivery is best-effort and never blocks response delivery. Operational metrics
 and tracing remain enabled independently of callbacks.
 
+## Moving to a new Redis
+
+Set `REDIS_FALLBACK_URL` to the old Redis and `REDIS_URL` to the new one. New requests are created in `REDIS_URL` only; every later operation on a request id runs against whichever Redis holds its keys, so requests created before the move finish in the old Redis with the usual single-use guarantees. An id with any key left in the fallback cannot be reused, so `POST /request` with a client-supplied `request_id` also needs the fallback reachable.
+
+When a request is missing from `REDIS_URL` and the fallback lookup fails or takes longer than one second, the bridge answers `500`, not `404`. A fallback that cannot be reached at startup does not stop the bridge, which keeps reconnecting; one that keeps rejecting the connection for 10 seconds, such as with bad credentials or while loading its data, stops startup. A bridge whose fallback starts rejecting authentication later keeps failing fallback lookups after access is restored, until it restarts. Unset `REDIS_FALLBACK_URL` to run without a fallback.
+
+Order the rollout so that no bridge serving traffic reads only one Redis while another bridge writes to the other:
+
+1. Run every bridge with `REDIS_URL` set to the old Redis and `REDIS_FALLBACK_URL` set to the new one.
+2. Swap the two values. During the rolling deploy each bridge reads both, so it finds every request wherever it was created. Two `POST /request` calls with the same client-supplied `request_id`, made concurrently to bridges on either side of the swap, never both succeed; both may answer `409`. Concurrent staging `PUT /request` upserts of one id on either side can still store it twice.
+3. Once no bridge writes to the old Redis, wait `3 * EXPIRE_AFTER_SECONDS` (45 minutes), the longest a request and its response can wait for delivery, then unset `REDIS_FALLBACK_URL`. Correlation keys used only for telemetry can outlive this window.
+
+If the old bridges cannot reach the new Redis, step 1 is impossible: move traffic from the old bridges to the new ones in one switch instead, since an old bridge answers `404` for requests created in the new Redis and does not see them when checking a client-supplied `request_id`. Let requests already in flight on the old bridges finish before the new ones take traffic.
+
+`message_bridge.redis_fallback` counts fallback lookups by `route` and `result` (`hit`, `miss`, `error`). Hits and errors both staying at zero after step 3's wait confirm the fallback is drained; a fallback that cannot be reached records no hits. Leave `REDIS_FALLBACK_URL` unset in normal operation.
+
 ## Local Development
 
 An easy way to run is using a Dockerized Redis:

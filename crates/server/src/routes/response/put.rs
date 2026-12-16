@@ -2,10 +2,11 @@ use std::str::FromStr;
 
 use axum::{extract::Path, http::StatusCode, Extension};
 use axum_jsonschema::Json;
-use redis::{aio::ConnectionManager, AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
+use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 
 use crate::{
     observability,
+    store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestStatus, EXPIRE_AFTER_SECONDS,
         REQ_STATUS_PREFIX,
@@ -25,11 +26,18 @@ use super::{StoredResponse, RES_PREFIX};
 )]
 pub(super) async fn handler(
     Path(request_id): Path<String>,
-    Extension(mut redis): Extension<ConnectionManager>,
+    Extension(stores): Extension<Stores>,
     Json(request): Json<StoredResponse>,
 ) -> Result<StatusCode, StatusCode> {
     let request_id = request_id.to_lowercase();
     validate_request_id(&request_id)?;
+    // The response must land next to the request status, where `GET /response` finds it.
+    let mut redis = stores
+        .locate(
+            "response.put",
+            &[format!("{REQ_STATUS_PREFIX}{request_id}")],
+        )
+        .await?;
 
     let mut pipe = redis::pipe();
     pipe.atomic()
@@ -54,15 +62,15 @@ pub(super) async fn handler(
 
     observability::record_response_handoff(flow.as_deref());
 
-    let stored = serde_json::to_vec(&request).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let stored_bytes = stored.len();
+    let serialized = serde_json::to_vec(&request).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let stored_bytes = serialized.len();
 
     let options = SetOptions::default()
         .conditional_set(ExistenceCheck::NX)
         .with_expiration(SetExpiry::EX(EXPIRE_AFTER_SECONDS));
 
     let set_ok: Option<String> = redis
-        .set_options(format!("{RES_PREFIX}{request_id}"), stored, options)
+        .set_options(format!("{RES_PREFIX}{request_id}"), serialized, options)
         .await
         .map_err(handle_redis_error)?;
 
