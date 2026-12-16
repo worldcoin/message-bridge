@@ -2,6 +2,7 @@ use std::str::FromStr;
 
 use axum::{extract::Path, http::StatusCode, Extension};
 use axum_jsonschema::Json;
+use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
@@ -53,6 +54,20 @@ pub(super) async fn handler(
     if let Some(value) = value {
         let response: RequestPayload =
             serde_json::from_slice(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        // PUT normally removes the status after storing the response. Retry cleanup here
+        // for the partial-write case without failing one-time response delivery.
+        if redis
+            .del::<_, ()>(format!("{REQ_STATUS_PREFIX}{request_id}"))
+            .await
+            .is_err()
+        {
+            tracing::warn!(
+                outcome = "request_status_cleanup_failed",
+                operation = "response_handoff",
+                "Failed to clean up request status"
+            );
+        }
 
         telemetry_batteries::reexports::metrics::counter!("message_bridge.response_consumed")
             .increment(1);

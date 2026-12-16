@@ -57,9 +57,9 @@ Order the rollout so that no bridge serving traffic reads only one Redis while a
 
 1. Run every bridge with `REDIS_URL` set to the old Redis and `REDIS_FALLBACK_URL` set to the new one.
 2. Swap the two values. During the rolling deploy each bridge reads both, so it finds every request wherever it was created. Two `POST /request` calls with the same client-supplied `request_id`, made concurrently to bridges on either side of the swap, never both succeed; both may answer `409`. Concurrent staging `PUT /request` upserts of one id on either side can still store it twice.
-3. Once no bridge writes to the old Redis, wait `2 * EXPIRE_AFTER_SECONDS` (30 minutes),
-   so a request created just before the cutover can wait for retrieval and its response can
-   then wait for delivery, before unsetting `REDIS_FALLBACK_URL`.
+3. Once no bridge writes to the old Redis, wait `3 * EXPIRE_AFTER_SECONDS` (45 minutes),
+   so a request created just before the cutover can wait for retrieval, processing, and
+   response delivery, before unsetting `REDIS_FALLBACK_URL`.
 
 If the old bridges cannot reach the new Redis, step 1 is impossible: move traffic from the old bridges to the new ones in one switch instead, since an old bridge answers `404` for requests created in the new Redis and does not see them when checking a client-supplied `request_id`. Let requests already in flight on the old bridges finish before the new ones take traffic.
 

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use redis::AsyncCommands;
 use serde_json::{json, Value};
 use tokio::sync::Barrier;
 use uuid::Uuid;
@@ -167,6 +168,38 @@ async fn test_get_response() {
     assert_eq!(json["status"], "completed");
     assert_eq!(json["response"]["iv"], "resp_iv");
     assert_eq!(json["response"]["payload"], "resp_payload");
+}
+
+#[tokio::test]
+async fn test_get_response_cleans_up_status_left_by_partial_put() {
+    let app = common::test_app().await;
+    let request_id = fresh_id();
+    let request = json!({
+        "request_id": request_id,
+        "iv": "request-iv",
+        "payload": "request-payload",
+    });
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
+
+    let response = json!({
+        "iv": "response-iv",
+        "payload": "response-payload",
+    });
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+
+    let mut redis = common::redis_connection().await;
+    redis
+        .set::<_, _, ()>(format!("req:status:{request_id}"), "retrieved")
+        .await
+        .unwrap();
+
+    assert_eq!(common::get(&app, &response_url).await.0, 200);
+    let status_exists: bool = redis
+        .exists(format!("req:status:{request_id}"))
+        .await
+        .unwrap();
+    assert!(!status_exists);
 }
 
 /// Test GET /response/:id returns pending status when response not yet submitted
