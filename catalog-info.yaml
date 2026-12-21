@@ -12,4 +12,5 @@
 "spec":
   "lifecycle": "production"
   "owner": "protocol"
+  "system": "wallet-bridge"
   "type": "service"
