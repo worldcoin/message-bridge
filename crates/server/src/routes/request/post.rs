@@ -7,7 +7,6 @@ use schemars::JsonSchema;
 use uuid::Uuid;
 
 use crate::{
-    observability,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, AppOverrides, RequestPayload, RequestStatus,
@@ -74,10 +73,7 @@ pub(super) struct RequestCreatedPayload {
     parent = None,
     name = "message_bridge.request.create",
     skip_all,
-    fields(
-        idkit_flow_id = tracing::field::Empty,
-        http.route = "/request",
-    )
+    fields(http.route = "/request")
 )]
 pub(super) async fn handler(
     Extension(stores): Extension<Stores>,
@@ -116,13 +112,6 @@ pub(super) async fn handler(
     }
     published?;
 
-    if let Err(outcome) = observability::mint_and_store_idkit_flow_id(&mut redis, &request_id).await
-    {
-        tracing::warn!(outcome, "Failed to mint and store IDKit flow ID");
-    }
-
-    // supports_flow_telemetry/client_name are reported on GET /request/:id
-    // instead — the RP calling POST has no way to know either.
     telemetry_batteries::reexports::metrics::counter!("message_bridge.request_created")
         .increment(1);
 

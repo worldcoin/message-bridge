@@ -1,117 +1,11 @@
-use std::{sync::Arc, time::Duration};
-
-use axum::{
-    extract::State,
-    http::{header::USER_AGENT, HeaderMap, StatusCode},
-    routing::post as axum_post,
-    Json as AxumJson, Router,
-};
-use serde_json::{json, Value};
-use tokio::{
-    net::TcpListener,
-    sync::{mpsc, Barrier},
-    task::JoinHandle,
-};
-use uuid::Uuid;
+use std::sync::Arc;
 
 use redis::AsyncCommands;
-
-fn flow_key(request_id: &str) -> String {
-    format!("flow:{request_id}")
-}
-
-async fn flow_id(request_id: &str) -> Option<String> {
-    common::redis_connection()
-        .await
-        .get(flow_key(request_id))
-        .await
-        .expect("read flow ID")
-}
-
-async fn redis_ttl(key: &str) -> i64 {
-    common::redis_connection()
-        .await
-        .ttl(key)
-        .await
-        .expect("read Redis TTL")
-}
-
-fn supports_flow_telemetry_key(request_id: &str) -> String {
-    format!("supports_flow_telemetry:{request_id}")
-}
-
-/// The stored `supports_flow_telemetry` value ("true"/"false"), or `None` once cleaned up
-/// after response delivery — the key always exists otherwise, since
-/// `store_supports_flow_telemetry_flag` overwrites it unconditionally.
-async fn supports_flow_telemetry(request_id: &str) -> Option<String> {
-    common::redis_connection()
-        .await
-        .get(supports_flow_telemetry_key(request_id))
-        .await
-        .expect("read supports_flow_telemetry flag")
-}
-
-fn client_name_key(request_id: &str) -> String {
-    format!("client_name:{request_id}")
-}
-
-async fn client_name(request_id: &str) -> Option<String> {
-    common::redis_connection()
-        .await
-        .get(client_name_key(request_id))
-        .await
-        .expect("read client_name")
-}
+use serde_json::{json, Value};
+use tokio::sync::Barrier;
+use uuid::Uuid;
 
 mod common;
-
-const ANALYTICS_PATH: &str = "/analytics";
-
-async fn record_analytics(
-    State(sender): State<mpsc::UnboundedSender<Value>>,
-    headers: HeaderMap,
-    AxumJson(body): AxumJson<Value>,
-) -> StatusCode {
-    assert_eq!(
-        headers
-            .get(USER_AGENT)
-            .and_then(|value| value.to_str().ok()),
-        Some("wallet-bridge")
-    );
-    sender.send(body).expect("analytics receiver must be open");
-    StatusCode::INTERNAL_SERVER_ERROR
-}
-
-async fn start_analytics_recorder() -> (String, mpsc::UnboundedReceiver<Value>, JoinHandle<()>) {
-    let (sender, receiver) = mpsc::unbounded_channel();
-    let router = Router::new()
-        .route(ANALYTICS_PATH, axum_post(record_analytics))
-        .with_state(sender);
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("analytics recorder must bind");
-    let address = listener
-        .local_addr()
-        .expect("analytics recorder must have an address");
-    let server = tokio::spawn(async move {
-        axum::serve(listener, router)
-            .await
-            .expect("analytics recorder must run");
-    });
-
-    (
-        format!("http://{address}{ANALYTICS_PATH}"),
-        receiver,
-        server,
-    )
-}
-
-async fn next_analytics_body(receiver: &mut mpsc::UnboundedReceiver<Value>) -> Value {
-    tokio::time::timeout(Duration::from_secs(1), receiver.recv())
-        .await
-        .expect("analytics callback was not received")
-        .expect("analytics recorder closed unexpectedly")
-}
 
 /// Test the root endpoint returns service information
 #[tokio::test]
@@ -171,73 +65,9 @@ async fn test_get_request_one_time_use() {
     let first_json: Value = serde_json::from_str(&first_body).expect("Failed to parse JSON");
     assert_eq!(first_json["iv"], "get_test_iv");
     assert_eq!(first_json["payload"], "get_test_payload");
-    assert!(
-        first_json.get("idkit_flow_id").is_none(),
-        "legacy response shape must omit the flow ID without an opt-in header"
-    );
-
     // Second GET should fail (one-time use)
     let (second_status, _) = common::get(&app, &get_url).await;
     assert_eq!(second_status, 404);
-}
-
-#[tokio::test]
-async fn test_get_request_returns_flow_id_when_client_opts_in() {
-    let app = common::test_app().await;
-    let payload = json!({
-        "iv": "flow_test_iv",
-        "payload": "flow_test_payload"
-    });
-
-    let (status_code, body) = common::post(&app, "/request", &payload).await;
-    assert_eq!(status_code, 200);
-
-    let create_json: Value = serde_json::from_str(&body).expect("Failed to parse JSON");
-    let request_id = create_json["request_id"].as_str().unwrap();
-    let get_url = format!("/request/{request_id}");
-
-    let (get_status, get_body) =
-        common::get_with_header(&app, &get_url, "Accept-IDKit-Flow-ID", "true").await;
-
-    assert_eq!(get_status, 200);
-
-    let response: Value = serde_json::from_str(&get_body).expect("Failed to parse JSON");
-    assert_eq!(response["iv"], "flow_test_iv");
-    assert_eq!(response["payload"], "flow_test_payload");
-
-    let flow_id = response["idkit_flow_id"]
-        .as_str()
-        .expect("opted-in response must include a flow ID");
-    let uuid = flow_id
-        .strip_prefix("idkitflow_")
-        .expect("flow ID must use the IDKit prefix");
-    assert!(Uuid::parse_str(uuid).is_ok());
-}
-
-#[tokio::test]
-async fn test_get_request_requires_true_flow_id_header_value() {
-    let app = common::test_app().await;
-    let payload = json!({
-        "iv": "flow_false_iv",
-        "payload": "flow_false_payload"
-    });
-
-    let (status_code, body) = common::post(&app, "/request", &payload).await;
-    assert_eq!(status_code, 200);
-
-    let create_json: Value = serde_json::from_str(&body).expect("Failed to parse JSON");
-    let request_id = create_json["request_id"].as_str().unwrap();
-    let get_url = format!("/request/{request_id}");
-    let (get_status, get_body) =
-        common::get_with_header(&app, &get_url, "Accept-IDKit-Flow-ID", "false").await;
-
-    assert_eq!(get_status, 200);
-
-    let response: Value = serde_json::from_str(&get_body).expect("Failed to parse JSON");
-    assert!(
-        response.get("idkit_flow_id").is_none(),
-        "non-true header values must preserve the legacy response shape"
-    );
 }
 
 /// Test PUT /response/:id stores a response for a request
@@ -340,76 +170,105 @@ async fn test_get_response() {
     assert_eq!(json["response"]["payload"], "resp_payload");
 }
 
-async fn create_response_url(app: &axum::Router) -> String {
-    let (status, body) = common::post(
-        app,
-        "/request",
-        &json!({"iv": "request-iv", "payload": "request-ciphertext"}),
-    )
-    .await;
-    assert_eq!(status, 200);
-    let created: Value = serde_json::from_str(&body).unwrap();
-    format!("/response/{}", created["request_id"].as_str().unwrap())
-}
-
 #[tokio::test]
-async fn test_response_fetch_calls_analytics_url() {
-    let (callback_url, mut analytics_bodies, server) = start_analytics_recorder().await;
-    let app = common::test_app_with_analytics(&callback_url).await;
-
-    let response_url = create_response_url(&app).await;
-    let (upload_status, _) = common::put(
-        &app,
-        &response_url,
-        &json!({
-            "iv": "response-iv",
-            "payload": "response-payload",
-            "tracking_receipt": "opaque-receipt"
-        }),
-    )
-    .await;
-    assert_eq!(upload_status, 201);
-
-    let (fetch_status, fetch_body) = common::get(&app, &response_url).await;
-    assert_eq!(fetch_status, 200);
-    let response: Value = serde_json::from_str(&fetch_body).unwrap();
-    assert_eq!(
-        response,
-        json!({
-            "status": "completed",
-            "response": {"iv": "response-iv", "payload": "response-payload"}
-        })
-    );
-    assert_eq!(
-        next_analytics_body(&mut analytics_bodies).await,
-        json!({"trackingReceipt": "opaque-receipt"})
-    );
-
-    let (second_fetch_status, _) = common::get(&app, &response_url).await;
-    assert_eq!(second_fetch_status, 404);
-    server.abort();
-}
-
-#[tokio::test]
-async fn test_response_receipt_with_analytics_disabled() {
+async fn test_response_keeps_request_reader_label_after_metadata_expires() {
     let app = common::test_app().await;
-    let url = create_response_url(&app).await;
-    let (status, _) = common::put(
-        &app,
-        &url,
-        &json!({"iv": "iv", "payload": "ciphertext", "tracking_receipt": "opaque-receipt"}),
-    )
-    .await;
-    assert_eq!(status, 201);
+    let request_id = fresh_id();
+    let request = json!({"request_id": request_id, "iv": "iv", "payload": "request"});
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
 
-    let (status, body) = common::get(&app, &url).await;
-    assert_eq!(status, 200);
+    let request_url = format!("/request/{request_id}");
     assert_eq!(
-        serde_json::from_str::<Value>(&body).unwrap(),
-        json!({"status": "completed", "response": {"iv": "iv", "payload": "ciphertext"}})
+        common::get_with_header(
+            &app,
+            &request_url,
+            "user-agent",
+            "ExampleReader/2.3.4 Transport/1.0"
+        )
+        .await
+        .0,
+        200
     );
-    let (status, _) = common::get(&app, &url).await;
-    assert_eq!(status, 404);
+
+    let mut redis = common::redis_connection().await;
+    let client_name_key = format!("client_name:{request_id}");
+    let ttl: u64 = redis.ttl(&client_name_key).await.unwrap();
+    assert!((1..=message_bridge::utils::EXPIRE_AFTER_SECONDS).contains(&ttl));
+
+    let response = json!({"iv": "iv", "payload": "response", "client_name": "different-client", "client_version": "9.0.0"});
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+    redis.del::<_, ()>(client_name_key).await.unwrap();
+
+    let stored: String = redis.get(format!("res:{request_id}")).await.unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["client_name"], "examplereader");
+    assert_eq!(stored["client_version"], "2.3.4");
+
+    let (status, body) = common::get(&app, &response_url).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["response"], json!({"iv": "iv", "payload": "response"}));
+    assert_eq!(common::get(&app, &response_url).await.0, 404);
+}
+
+#[tokio::test]
+async fn test_legacy_tracking_receipt_is_ignored() {
+    let app = common::test_app().await;
+    let request_id = fresh_id();
+    let request = json!({
+        "request_id": request_id,
+        "iv": "request-iv",
+        "payload": "request-payload",
+    });
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
+
+    let response = json!({
+        "iv": "response-iv",
+        "payload": "response-payload",
+        "tracking_receipt": "legacy-receipt",
+    });
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+
+    let (status, body) = common::get(&app, &response_url).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["response"]["iv"], "response-iv");
+    assert_eq!(body["response"]["payload"], "response-payload");
+    assert!(body["response"].get("tracking_receipt").is_none());
+}
+
+#[tokio::test]
+async fn test_get_response_cleans_up_status_left_by_partial_put() {
+    let app = common::test_app().await;
+    let request_id = fresh_id();
+    let request = json!({
+        "request_id": request_id,
+        "iv": "request-iv",
+        "payload": "request-payload",
+    });
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
+
+    let response = json!({
+        "iv": "response-iv",
+        "payload": "response-payload",
+    });
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+
+    let mut redis = common::redis_connection().await;
+    redis
+        .set::<_, _, ()>(format!("req:status:{request_id}"), "retrieved")
+        .await
+        .unwrap();
+
+    assert_eq!(common::get(&app, &response_url).await.0, 200);
+    let status_exists: bool = redis
+        .exists(format!("req:status:{request_id}"))
+        .await
+        .unwrap();
+    assert!(!status_exists);
 }
 
 /// Test GET /response/:id returns pending status when response not yet submitted
@@ -800,146 +659,6 @@ async fn test_openapi_endpoint() {
     assert!(schema.is_object(), "POST /request must document its body");
 }
 
-// ---------------------------------------------------------------------------
-// Tracing ID (idkit_flow_id) lives in separate, expiring Redis entries.
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_flow_id_lifecycle_uses_fixed_ttl_and_cleans_up() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "lifecycle-request-iv",
-        "payload": "lifecycle-request-payload",
-    });
-
-    let (create_status, create_body) = common::post(&app, "/request", &request).await;
-    assert_eq!(create_status, 200, "request creation failed: {create_body}");
-    let create_json: Value = serde_json::from_str(&create_body).unwrap();
-    assert_eq!(create_json["request_id"], request_id);
-    assert!(
-        create_json.get("idkit_flow_id").is_none(),
-        "flow identifiers must not be exposed by POST /request"
-    );
-
-    let created_flow = flow_id(&request_id)
-        .await
-        .expect("flow ID after request create");
-    let uuid = created_flow
-        .strip_prefix("idkitflow_")
-        .expect("flow ID prefix");
-    Uuid::parse_str(uuid).expect("flow ID suffix is a UUID");
-    let created_ttl = redis_ttl(&flow_key(&request_id)).await;
-    assert!((1801..=2700).contains(&created_ttl));
-
-    let (request_status, request_body) = common::get(&app, &format!("/request/{request_id}")).await;
-    assert_eq!(
-        request_status, 200,
-        "request consumption failed: {request_body}"
-    );
-    let request_json: Value = serde_json::from_str(&request_body).unwrap();
-    assert_eq!(
-        request_json,
-        json!({
-            "iv": "lifecycle-request-iv",
-            "payload": "lifecycle-request-payload",
-        }),
-        "GET /request response schema must stay unchanged"
-    );
-    assert_eq!(
-        flow_id(&request_id).await.as_deref(),
-        Some(created_flow.as_str())
-    );
-    let request_ttl = redis_ttl(&flow_key(&request_id)).await;
-    assert!(
-        request_ttl <= created_ttl,
-        "request consumption must not refresh the fixed flow TTL"
-    );
-
-    let response = json!({
-        "iv": "lifecycle-response-iv",
-        "payload": "lifecycle-response-payload",
-    });
-    let (put_status, put_body) =
-        common::put(&app, &format!("/response/{request_id}"), &response).await;
-    assert_eq!(put_status, 201, "response creation failed: {put_body}");
-
-    assert_eq!(
-        flow_id(&request_id).await.as_deref(),
-        Some(created_flow.as_str())
-    );
-    let response_ttl = redis_ttl(&flow_key(&request_id)).await;
-    assert!(
-        response_ttl <= request_ttl,
-        "response creation must not refresh the fixed flow TTL"
-    );
-
-    let (get_status, get_body) = common::get(&app, &format!("/response/{request_id}")).await;
-    assert_eq!(get_status, 200, "response consumption failed: {get_body}");
-    let get_json: Value = serde_json::from_str(&get_body).unwrap();
-    assert_eq!(get_json["status"], "completed");
-    assert_eq!(get_json["response"], response);
-    assert!(
-        get_json.get("idkit_flow_id").is_none(),
-        "GET /response must not expose flow identifiers"
-    );
-    assert!(
-        flow_id(&request_id).await.is_none(),
-        "flow ID is deleted after response consumption"
-    );
-    assert_eq!(redis_ttl(&format!("req:status:{request_id}")).await, -2);
-}
-
-#[tokio::test]
-async fn test_flow_ids_are_unique_and_never_replace_request_ids() {
-    let app = common::test_app().await;
-    let first_id = fresh_id();
-    let second_id = fresh_id();
-
-    for request_id in [&first_id, &second_id] {
-        let body = json!({
-            "request_id": request_id,
-            "iv": "unique-iv",
-            "payload": "unique-payload",
-        });
-        let (status, response) = common::post(&app, "/request", &body).await;
-        assert_eq!(status, 200);
-        let response: Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(response["request_id"], request_id.as_str());
-        assert!(response.get("idkit_flow_id").is_none());
-    }
-
-    let first_flow = flow_id(&first_id).await.unwrap();
-    let second_flow = flow_id(&second_id).await.unwrap();
-    assert_ne!(first_flow, second_flow);
-    assert_ne!(first_flow, first_id);
-    assert_ne!(second_flow, second_id);
-}
-
-#[tokio::test]
-async fn test_response_polling_preserves_flow_id() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "polling-flow-iv",
-        "payload": "polling-flow-payload",
-    });
-
-    let (create_status, create_body) = common::post(&app, "/request", &request).await;
-    assert_eq!(create_status, 200, "request creation failed: {create_body}");
-    let expected_flow = flow_id(&request_id).await.expect("flow ID after create");
-
-    let (poll_status, poll_body) = common::get(&app, &format!("/response/{request_id}")).await;
-    assert_eq!(poll_status, 200, "response polling failed: {poll_body}");
-    assert_eq!(
-        flow_id(&request_id).await.as_deref(),
-        Some(expected_flow.as_str()),
-        "polling without a response must not consume the flow ID"
-    );
-}
-
 #[tokio::test]
 async fn test_concurrent_response_consumers_keep_response_one_time() {
     const CONSUMERS: usize = 8;
@@ -984,306 +703,5 @@ async fn test_concurrent_response_consumers_keep_response_one_time() {
     assert_eq!(
         statuses.iter().filter(|&&status| status == 404).count(),
         CONSUMERS - 1
-    );
-}
-
-#[tokio::test]
-async fn test_legacy_missing_flow_id_does_not_break_round_trip() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "legacy-request-iv",
-        "payload": "legacy-request-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    let deleted: usize = common::redis_connection()
-        .await
-        .del(flow_key(&request_id))
-        .await
-        .expect("delete flow ID");
-    assert_eq!(deleted, 1);
-
-    let (status, body) = common::get(&app, &format!("/request/{request_id}")).await;
-    assert_eq!(status, 200, "legacy request consumption failed: {body}");
-
-    let response = json!({
-        "iv": "legacy-response-iv",
-        "payload": "legacy-response-payload",
-    });
-    let (status, body) = common::put(&app, &format!("/response/{request_id}"), &response).await;
-    assert_eq!(status, 201, "legacy response creation failed: {body}");
-
-    let (status, body) = common::get(&app, &format!("/response/{request_id}")).await;
-    assert_eq!(status, 200, "legacy response consumption failed: {body}");
-    let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(body["response"], response);
-}
-
-#[tokio::test]
-async fn test_malformed_flow_id_is_best_effort() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "malformed-request-iv",
-        "payload": "malformed-request-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    common::redis_connection()
-        .await
-        .set_ex::<_, _, ()>(flow_key(&request_id), b"not-a-flow-id", 1800)
-        .await
-        .expect("inject malformed flow ID");
-
-    let (status, body) = common::get(&app, &format!("/request/{request_id}")).await;
-    assert_eq!(
-        status, 200,
-        "flow ID parse failure must not break request consumption: {body}"
-    );
-
-    let response = json!({
-        "iv": "malformed-response-iv",
-        "payload": "malformed-response-payload",
-    });
-    let (status, body) = common::put(&app, &format!("/response/{request_id}"), &response).await;
-    assert_eq!(
-        status, 201,
-        "flow ID parse failure must not break response creation: {body}"
-    );
-
-    let (status, body) = common::get(&app, &format!("/response/{request_id}")).await;
-    assert_eq!(
-        status, 200,
-        "flow ID parse failure must not break response consumption: {body}"
-    );
-    assert!(flow_id(&request_id).await.is_none());
-}
-
-// ---------------------------------------------------------------------------
-// `supports_flow_telemetry` / `client_name`: sourced entirely from headers
-// on GET /request/:id, since POST /request can't know either.
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn test_post_request_never_sets_supports_flow_telemetry_or_client_name() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "post-only-iv",
-        "payload": "post-only-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await,
-        None,
-        "POST /request must never write this key — only GET does"
-    );
-    assert_eq!(client_name(&request_id).await, None);
-}
-
-#[tokio::test]
-async fn test_get_request_without_headers_defaults_to_false_and_unknown() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "default-iv",
-        "payload": "default-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    let (status, body) = common::get(&app, &format!("/request/{request_id}")).await;
-    assert_eq!(status, 200, "request consumption failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("false"),
-        "a missing header must still result in a stored, explicit false"
-    );
-    assert_eq!(client_name(&request_id).await.as_deref(), Some("unknown"));
-}
-
-#[tokio::test]
-async fn test_get_request_headers_set_supports_flow_telemetry_and_client_name() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "get-header-iv",
-        "payload": "get-header-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    let (status, body) = common::get_with_headers(
-        &app,
-        &format!("/request/{request_id}"),
-        &[
-            ("supports-flow-telemetry", "true"),
-            ("client-name", "android"),
-        ],
-    )
-    .await;
-    assert_eq!(status, 200, "request consumption failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("true")
-    );
-    assert_eq!(client_name(&request_id).await.as_deref(), Some("android"));
-
-    // Carries forward to the response legs, same as the flow ID.
-    let response = json!({
-        "iv": "get-header-response-iv",
-        "payload": "get-header-response-payload",
-    });
-    let (status, _) = common::put(&app, &format!("/response/{request_id}"), &response).await;
-    assert_eq!(status, 201);
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("true")
-    );
-    assert_eq!(client_name(&request_id).await.as_deref(), Some("android"));
-
-    let (status, body) = common::get(&app, &format!("/response/{request_id}")).await;
-    assert_eq!(status, 200, "response consumption failed: {body}");
-    let _: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await,
-        None,
-        "cleaned up once the response is delivered, like the flow ID"
-    );
-    assert_eq!(client_name(&request_id).await, None);
-}
-
-#[tokio::test]
-async fn test_get_request_header_present_but_not_true_is_an_explicit_false() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "explicit-false-iv",
-        "payload": "explicit-false-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    let (status, body) = common::get_with_headers(
-        &app,
-        &format!("/request/{request_id}"),
-        &[("supports-flow-telemetry", "nope")],
-    )
-    .await;
-    assert_eq!(status, 200, "request consumption failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("false")
-    );
-}
-
-#[tokio::test]
-async fn test_client_name_outside_the_fixed_vocabulary_is_bounded_to_invalid() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-    let request = json!({
-        "request_id": request_id,
-        "iv": "invalid-client-name-iv",
-        "payload": "invalid-client-name-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &request).await;
-    assert_eq!(status, 200, "request creation failed: {body}");
-
-    let (status, body) = common::get_with_headers(
-        &app,
-        &format!("/request/{request_id}"),
-        &[("client-name", "totally-not-a-real-client")],
-    )
-    .await;
-    assert_eq!(status, 200, "request consumption failed: {body}");
-    assert_eq!(
-        client_name(&request_id).await.as_deref(),
-        Some("invalid"),
-        "an unrecognized client_name string must not be relayed verbatim as a metric tag"
-    );
-}
-
-#[tokio::test]
-async fn test_client_name_recognizes_id_and_money_app_variants() {
-    for client_name_value in ["ios-id", "android-id", "ios-money", "android-money"] {
-        let app = common::test_app().await;
-        let request_id = fresh_id();
-        let request = json!({
-            "request_id": request_id,
-            "iv": "variant-client-name-iv",
-            "payload": "variant-client-name-payload",
-        });
-        let (status, body) = common::post(&app, "/request", &request).await;
-        assert_eq!(status, 200, "request creation failed: {body}");
-
-        let (status, body) = common::get_with_headers(
-            &app,
-            &format!("/request/{request_id}"),
-            &[("client-name", client_name_value)],
-        )
-        .await;
-        assert_eq!(status, 200, "request consumption failed: {body}");
-        assert_eq!(
-            client_name(&request_id).await.as_deref(),
-            Some(client_name_value)
-        );
-    }
-}
-
-#[tokio::test]
-async fn test_supports_flow_telemetry_and_client_name_do_not_leak_across_a_reused_request_id() {
-    let app = common::test_app().await;
-    let request_id = fresh_id();
-
-    let first = json!({
-        "request_id": request_id,
-        "iv": "reuse-first-iv",
-        "payload": "reuse-first-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &first).await;
-    assert_eq!(status, 200, "first request creation failed: {body}");
-
-    let (status, body) = common::get_with_headers(
-        &app,
-        &format!("/request/{request_id}"),
-        &[("supports-flow-telemetry", "true"), ("client-name", "ios")],
-    )
-    .await;
-    assert_eq!(status, 200, "first request consumption failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("true")
-    );
-    assert_eq!(client_name(&request_id).await.as_deref(), Some("ios"));
-
-    let second = json!({
-        "request_id": request_id,
-        "iv": "reuse-second-iv",
-        "payload": "reuse-second-payload",
-    });
-    let (status, body) = common::post(&app, "/request", &second).await;
-    assert_eq!(status, 200, "second request creation failed: {body}");
-
-    let (status, body) = common::get(&app, &format!("/request/{request_id}")).await;
-    assert_eq!(status, 200, "second request consumption failed: {body}");
-    assert_eq!(
-        supports_flow_telemetry(&request_id).await.as_deref(),
-        Some("false"),
-        "the second flow's own (header-less) fetch must overwrite the first flow's true"
-    );
-    assert_eq!(
-        client_name(&request_id).await.as_deref(),
-        Some("unknown"),
-        "the second flow's own (header-less) fetch must overwrite the first flow's ios"
     );
 }

@@ -2,7 +2,7 @@ use std::{env, net::SocketAddr, sync::Arc};
 
 use tokio::{net::TcpListener, signal};
 
-use crate::{analytics::Analytics, store::Stores, utils::AppOverrides};
+use crate::{store::Stores, utils::AppOverrides};
 
 /// Bind the configured address and serve the bridge until a shutdown signal.
 ///
@@ -13,10 +13,9 @@ use crate::{analytics::Analytics, store::Stores, utils::AppOverrides};
 pub async fn start(
     stores: impl Into<Stores>,
     app_overrides: Arc<AppOverrides>,
-    analytics: Option<Arc<Analytics>>,
     response_body_limit: usize,
 ) {
-    let router = crate::app(stores, app_overrides, analytics, response_body_limit);
+    let router = crate::app(stores, app_overrides, response_body_limit);
 
     let address = SocketAddr::from((
         [0, 0, 0, 0],

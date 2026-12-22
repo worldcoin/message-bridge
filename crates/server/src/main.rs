@@ -6,7 +6,6 @@ use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
-use message_bridge::analytics::Analytics;
 use message_bridge::store::Stores;
 use message_bridge::utils::AppOverrides;
 use message_bridge::{DEFAULT_BODY_LIMIT, MAX_RESPONSE_BODY_LIMIT};
@@ -20,7 +19,7 @@ async fn main() {
         .install_default()
         .expect("Failed to install rustls ring crypto provider");
 
-    let _telemetry_guard = telemetry_batteries::init().expect("Failed to initialize telemetry");
+    let _telemetry_guard = telemetry_batteries::try_init().expect("Failed to initialize telemetry");
 
     tracing::info!("Starting message bridge...");
 
@@ -56,14 +55,11 @@ async fn main() {
         None => None,
     };
     let app_overrides = Arc::new(load_app_overrides());
-    let analytics = load_analytics(env::var("ANALYTICS_CALLBACK_URL")).map(Arc::new);
-
     let response_body_limit = load_response_body_limit(env::var("RESPONSE_BODY_LIMIT_BYTES"));
 
     message_bridge::server::start(
         Stores::new(redis, fallback),
         app_overrides,
-        analytics,
         response_body_limit,
     )
     .await;
@@ -163,21 +159,6 @@ async fn connect_fallback_redis(client: redis::Client) -> ConnectionManager {
         .expect("Failed to build the fallback Redis connection")
 }
 
-fn load_analytics(value: Result<String, env::VarError>) -> Option<Analytics> {
-    let url = match value {
-        Ok(url) => url,
-        Err(env::VarError::NotPresent) => {
-            tracing::info!("ANALYTICS_CALLBACK_URL not set; analytics callbacks disabled.");
-            return None;
-        }
-        Err(error) => panic!("Failed to read ANALYTICS_CALLBACK_URL: {error}"),
-    };
-    let url = url
-        .parse()
-        .expect("ANALYTICS_CALLBACK_URL must be a valid URL");
-    Some(Analytics::new(url).expect("Failed to build analytics client"))
-}
-
 /// Load the per-`app_id` URL override map from the `APP_URL_OVERRIDES` env var.
 ///
 /// The value is a JSON object of `app_id → {app_clip_bundle_id?, verify_url?}`.
@@ -222,9 +203,7 @@ async fn build_redis_pool(redis_url: String) -> redis::RedisResult<ConnectionMan
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        connect_fallback_redis, fallback_redis_client, load_analytics, load_response_body_limit,
-    };
+    use crate::{connect_fallback_redis, fallback_redis_client, load_response_body_limit};
     use message_bridge::DEFAULT_BODY_LIMIT;
     use std::env::VarError;
 
@@ -401,33 +380,5 @@ mod tests {
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or_default();
         assert!(!message.contains("secret"), "{message}");
-    }
-
-    #[test]
-    fn unset_callback_disables_analytics() {
-        assert!(load_analytics(Err(VarError::NotPresent)).is_none());
-    }
-
-    #[test]
-    fn configured_callback_enables_analytics() {
-        assert!(load_analytics(Ok("https://example.com/analytics".to_owned())).is_some());
-    }
-
-    #[test]
-    #[should_panic(expected = "ANALYTICS_CALLBACK_URL must be a valid URL")]
-    fn empty_callback_is_rejected() {
-        load_analytics(Ok(String::new()));
-    }
-
-    #[test]
-    #[should_panic(expected = "ANALYTICS_CALLBACK_URL must be a valid URL")]
-    fn malformed_callback_is_rejected() {
-        load_analytics(Ok("not-a-url".to_owned()));
-    }
-
-    #[test]
-    #[should_panic(expected = "Failed to read ANALYTICS_CALLBACK_URL")]
-    fn unreadable_callback_is_rejected() {
-        load_analytics(Err(VarError::NotUnicode("invalid".into())));
     }
 }

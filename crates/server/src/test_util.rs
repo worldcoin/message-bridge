@@ -1,7 +1,7 @@
 //! A local test server backed by the production router and a caller-provided Redis.
 //!
-//! No data is flushed: use unique request ids, or a dedicated Redis instance. Analytics
-//! and app overrides are disabled. Stored messages retain the production TTL.
+//! No data is flushed: use unique request ids, or a dedicated Redis instance. App overrides
+//! are disabled. Stored messages retain the production TTL.
 
 use std::{error::Error, io, sync::Arc, time::Duration};
 
@@ -32,7 +32,7 @@ impl TestServer {
         .await??;
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let base_url = format!("http://{}", listener.local_addr()?);
-        let router = crate::app(redis, Arc::default(), None, crate::DEFAULT_BODY_LIMIT);
+        let router = crate::app(redis, Arc::default(), crate::DEFAULT_BODY_LIMIT);
         let (stop, stopped) = oneshot::channel();
         let task = tokio::spawn(async move {
             axum::serve(listener, router)
