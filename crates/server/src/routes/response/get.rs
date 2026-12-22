@@ -6,13 +6,14 @@ use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
+    routes::client_name,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus, REQ_STATUS_PREFIX,
     },
 };
 
-use super::RES_PREFIX;
+use super::{StoredResponse, RES_PREFIX};
 
 #[derive(Debug, serde::Deserialize, serde::Serialize, JsonSchema)]
 pub(super) struct Response {
@@ -52,13 +53,21 @@ pub(super) async fn handler(
         .map_err(handle_redis_error)?;
 
     if let Some(value) = value {
-        let response: RequestPayload =
+        let response: StoredResponse =
             serde_json::from_slice(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+        let client_name_key = client_name::key(&request_id);
+        let response_label = if response.client_name.is_some() {
+            response.client_name
+        } else {
+            redis.get(&client_name_key).await.unwrap_or_default()
+        };
+        let client_name = client_name::from_stored(response_label.as_deref());
 
         // PUT normally removes the status after storing the response. Retry cleanup here
         // for the partial-write case without failing one-time response delivery.
         if redis
-            .del::<_, ()>(format!("{REQ_STATUS_PREFIX}{request_id}"))
+            .del::<_, ()>(&[format!("{REQ_STATUS_PREFIX}{request_id}"), client_name_key])
             .await
             .is_err()
         {
@@ -69,11 +78,14 @@ pub(super) async fn handler(
             );
         }
 
-        telemetry_batteries::reexports::metrics::counter!("message_bridge.response_consumed")
-            .increment(1);
+        telemetry_batteries::reexports::metrics::counter!(
+            "message_bridge.response_consumed",
+            "client_name" => client_name
+        )
+        .increment(1);
 
         return Ok(Json(Response {
-            response: Some(response),
+            response: Some(response.payload),
             status: RequestStatus::Completed,
         }));
     }

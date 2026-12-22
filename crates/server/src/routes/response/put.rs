@@ -5,6 +5,7 @@ use axum_jsonschema::Json;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 
 use crate::{
+    routes::client_name,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
@@ -12,7 +13,7 @@ use crate::{
     },
 };
 
-use super::RES_PREFIX;
+use super::{StoredResponse, RES_PREFIX};
 
 #[tracing::instrument(
     parent = None,
@@ -44,7 +45,22 @@ pub(super) async fn handler(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let serialized = serde_json::to_vec(&request).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let stored_client_name: Option<String> =
+        if matches!(current_status, Some(RequestStatus::Retrieved)) {
+            redis
+                .get(client_name::key(&request_id))
+                .await
+                .unwrap_or_default()
+        } else {
+            None
+        };
+    let client_name = client_name::from_stored(stored_client_name.as_deref());
+    let response = StoredResponse {
+        payload: request,
+        client_name: Some(client_name.to_owned()),
+    };
+    let serialized =
+        serde_json::to_vec(&response).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     let stored_bytes = serialized.len();
     let options = SetOptions::default()
         .conditional_set(ExistenceCheck::NX)
@@ -66,8 +82,11 @@ pub(super) async fn handler(
         .await
         .map_err(handle_redis_error)?;
 
-    telemetry_batteries::reexports::metrics::counter!("message_bridge.response_created")
-        .increment(1);
+    telemetry_batteries::reexports::metrics::counter!(
+        "message_bridge.response_created",
+        "client_name" => client_name
+    )
+    .increment(1);
 
     Ok(StatusCode::CREATED)
 }

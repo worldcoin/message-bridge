@@ -8,6 +8,7 @@ use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
+    routes::client_name,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
@@ -16,16 +17,6 @@ use crate::{
 };
 
 use super::REQ_PREFIX;
-
-// Preserve the existing metric labels and bound cardinality for this caller-supplied header.
-const CLIENT_NAMES: [&str; 6] = [
-    "ios",
-    "android",
-    "ios-id",
-    "android-id",
-    "ios-money",
-    "android-money",
-];
 
 #[derive(Debug, serde::Serialize, JsonSchema)]
 pub(super) struct RequestResponse {
@@ -69,9 +60,22 @@ pub(super) async fn handler(
         .await
         .map_err(handle_redis_error)?;
 
+    let client_name = client_name::from_headers(&headers);
+    if redis
+        .set_ex::<_, _, ()>(
+            client_name::key(&request_id),
+            client_name,
+            EXPIRE_AFTER_SECONDS,
+        )
+        .await
+        .is_err()
+    {
+        tracing::warn!("Failed to store the request reader's metric label");
+    }
+
     telemetry_batteries::reexports::metrics::counter!(
         "message_bridge.request_consumed",
-        "client_name" => client_name_tag(&headers)
+        "client_name" => client_name
     )
     .increment(1);
 
@@ -79,34 +83,4 @@ pub(super) async fn handler(
         iv: payload.iv,
         payload: payload.payload,
     }))
-}
-
-fn client_name_tag(headers: &HeaderMap) -> &'static str {
-    let Some(value) = headers.get("client-name") else {
-        return "unknown";
-    };
-    CLIENT_NAMES
-        .into_iter()
-        .find(|&name| value == name)
-        .unwrap_or("invalid")
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::http::{header::USER_AGENT, HeaderValue};
-
-    use super::*;
-
-    #[test]
-    fn client_name_tag_uses_only_known_client_names() {
-        let mut headers = HeaderMap::new();
-        headers.insert(USER_AGENT, HeaderValue::from_static("ios-id/1.0"));
-        assert_eq!(client_name_tag(&headers), "unknown");
-
-        headers.insert("client-name", HeaderValue::from_static("android-money"));
-        assert_eq!(client_name_tag(&headers), "android-money");
-
-        headers.insert("client-name", HeaderValue::from_static("android-money/1.0"));
-        assert_eq!(client_name_tag(&headers), "invalid");
-    }
 }

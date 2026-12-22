@@ -1,5 +1,6 @@
 use aide::axum::ApiRouter;
 
+mod client_name;
 mod request;
 mod response;
 mod system;

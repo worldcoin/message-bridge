@@ -171,6 +171,42 @@ async fn test_get_response() {
 }
 
 #[tokio::test]
+async fn test_response_keeps_request_reader_label_after_metadata_expires() {
+    let app = common::test_app().await;
+    let request_id = fresh_id();
+    let request = json!({"request_id": request_id, "iv": "iv", "payload": "request"});
+    assert_eq!(common::post(&app, "/request", &request).await.0, 200);
+
+    let request_url = format!("/request/{request_id}");
+    assert_eq!(
+        common::get_with_header(&app, &request_url, "client-name", "ios-id")
+            .await
+            .0,
+        200
+    );
+
+    let mut redis = common::redis_connection().await;
+    let client_name_key = format!("client_name:{request_id}");
+    let ttl: u64 = redis.ttl(&client_name_key).await.unwrap();
+    assert!((1..=message_bridge::utils::EXPIRE_AFTER_SECONDS).contains(&ttl));
+
+    let response = json!({"iv": "iv", "payload": "response", "client_name": "android"});
+    let response_url = format!("/response/{request_id}");
+    assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
+    redis.del::<_, ()>(client_name_key).await.unwrap();
+
+    let stored: String = redis.get(format!("res:{request_id}")).await.unwrap();
+    let stored: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(stored["client_name"], "ios-id");
+
+    let (status, body) = common::get(&app, &response_url).await;
+    assert_eq!(status, 200);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["response"], json!({"iv": "iv", "payload": "response"}));
+    assert_eq!(common::get(&app, &response_url).await.0, 404);
+}
+
+#[tokio::test]
 async fn test_legacy_tracking_receipt_is_ignored() {
     let app = common::test_app().await;
     let request_id = fresh_id();
