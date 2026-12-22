@@ -30,7 +30,7 @@ uuid = { workspace = true }
 webpki-root-certs = { workspace = true }
 
 [build-dependencies]
-chrono = { workspace = true }
+time = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
