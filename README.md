@@ -46,6 +46,8 @@ Redis for the limit before raising it.
 High-level request and response lifecycle metrics are emitted through
 [`telemetry-batteries`](https://github.com/worldcoin/telemetry-batteries). Set
 `OTEL_METRICS_EXPORTER=statsd` to export them to StatsD; metrics are disabled by default.
+`message_bridge.request_consumed` tags successful reads by the fetching client's `client-name`
+header. Missing headers are tagged `unknown` and unrecognized values are tagged `invalid`.
 
 ## Moving to a new Redis
 
