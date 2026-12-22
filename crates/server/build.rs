@@ -1,4 +1,5 @@
 use std::process::Command;
+use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 fn get_git_rev() -> Option<String> {
     let output = Command::new("git")
@@ -14,7 +15,9 @@ fn get_git_rev() -> Option<String> {
 }
 
 fn get_compile_date() -> String {
-    jiff::Timestamp::now().to_string().replace('Z', "+00:00")
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .expect("UTC build date must be valid RFC 3339")
 }
 
 fn main() {

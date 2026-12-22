@@ -19,7 +19,7 @@ async fn main() {
         .install_default()
         .expect("Failed to install rustls ring crypto provider");
 
-    let _telemetry_guard = telemetry_batteries::init();
+    let _telemetry_guard = telemetry_batteries::try_init().expect("Failed to initialize telemetry");
 
     tracing::info!("Starting message bridge...");
 

@@ -28,7 +28,7 @@ tracing = { workspace = true }
 uuid = { workspace = true }
 
 [build-dependencies]
-jiff = { workspace = true }
+time = { workspace = true }
 
 [dev-dependencies]
 http-body-util = { workspace = true }
