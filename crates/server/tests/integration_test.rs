@@ -179,9 +179,14 @@ async fn test_response_keeps_request_reader_label_after_metadata_expires() {
 
     let request_url = format!("/request/{request_id}");
     assert_eq!(
-        common::get_with_header(&app, &request_url, "client-name", "ios-id")
-            .await
-            .0,
+        common::get_with_header(
+            &app,
+            &request_url,
+            "user-agent",
+            "ExampleReader/2.3.4 Transport/1.0"
+        )
+        .await
+        .0,
         200
     );
 
@@ -190,14 +195,15 @@ async fn test_response_keeps_request_reader_label_after_metadata_expires() {
     let ttl: u64 = redis.ttl(&client_name_key).await.unwrap();
     assert!((1..=message_bridge::utils::EXPIRE_AFTER_SECONDS).contains(&ttl));
 
-    let response = json!({"iv": "iv", "payload": "response", "client_name": "android"});
+    let response = json!({"iv": "iv", "payload": "response", "client_name": "different-client", "client_version": "9.0.0"});
     let response_url = format!("/response/{request_id}");
     assert_eq!(common::put(&app, &response_url, &response).await.0, 201);
     redis.del::<_, ()>(client_name_key).await.unwrap();
 
     let stored: String = redis.get(format!("res:{request_id}")).await.unwrap();
     let stored: Value = serde_json::from_str(&stored).unwrap();
-    assert_eq!(stored["client_name"], "ios-id");
+    assert_eq!(stored["client_name"], "examplereader");
+    assert_eq!(stored["client_version"], "2.3.4");
 
     let (status, body) = common::get(&app, &response_url).await;
     assert_eq!(status, 200);

@@ -47,10 +47,14 @@ High-level request and response lifecycle metrics are emitted through
 [`telemetry-batteries`](https://github.com/worldcoin/telemetry-batteries). Set
 `OTEL_METRICS_EXPORTER=statsd` to export them to StatsD; metrics are disabled by default.
 `message_bridge.request_consumed`, `message_bridge.response_created`, and
-`message_bridge.response_consumed` use the request reader's `client-name` header for
-the `client_name` tag. Missing headers are tagged `unknown` and unrecognized values
-are tagged `invalid`. `message_bridge.request_created` counts all requests because
-the reader is only known once the request is fetched.
+`message_bridge.response_consumed` tag the funnel with the request reader's
+`client_name` and `client_version`. The bridge prefers `client-name` and
+`client-version` and can fall back to the leading `User-Agent` product and its
+version. The User-Agent version is used only when it belongs to the chosen product
+and can be a build number. Unavailable values are tagged `unknown`. Each bridge
+process admits up to 512 distinct client name and version pairs and tags additional
+pairs as `other` with version `unknown`. `message_bridge.request_created` counts all
+requests because the reader is only known once the request is fetched.
 
 ## Moving to a new Redis
 

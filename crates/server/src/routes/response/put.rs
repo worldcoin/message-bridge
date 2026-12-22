@@ -5,7 +5,7 @@ use axum_jsonschema::Json;
 use redis::{AsyncCommands, ExistenceCheck, SetExpiry, SetOptions};
 
 use crate::{
-    routes::client_name,
+    routes::client::Client,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
@@ -45,19 +45,15 @@ pub(super) async fn handler(
         return Err(StatusCode::BAD_REQUEST);
     }
 
-    let stored_client_name: Option<String> =
-        if matches!(current_status, Some(RequestStatus::Retrieved)) {
-            redis
-                .get(client_name::key(&request_id))
-                .await
-                .unwrap_or_default()
-        } else {
-            None
-        };
-    let client_name = client_name::from_stored(stored_client_name.as_deref());
+    let client = if matches!(current_status, Some(RequestStatus::Retrieved)) {
+        Client::load(&mut redis, &request_id).await
+    } else {
+        Client::from_stored(None, None)
+    };
     let response = StoredResponse {
         payload: request,
-        client_name: Some(client_name.to_owned()),
+        client_name: Some(client.name.clone()),
+        client_version: Some(client.version.clone()),
     };
     let serialized =
         serde_json::to_vec(&response).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -82,11 +78,7 @@ pub(super) async fn handler(
         .await
         .map_err(handle_redis_error)?;
 
-    telemetry_batteries::reexports::metrics::counter!(
-        "message_bridge.response_created",
-        "client_name" => client_name
-    )
-    .increment(1);
+    client.count("message_bridge.response_created");
 
     Ok(StatusCode::CREATED)
 }

@@ -8,7 +8,7 @@ use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
-    routes::client_name,
+    routes::client::Client,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus,
@@ -60,24 +60,9 @@ pub(super) async fn handler(
         .await
         .map_err(handle_redis_error)?;
 
-    let client_name = client_name::from_headers(&headers);
-    if redis
-        .set_ex::<_, _, ()>(
-            client_name::key(&request_id),
-            client_name,
-            EXPIRE_AFTER_SECONDS,
-        )
-        .await
-        .is_err()
-    {
-        tracing::warn!("Failed to store the request reader's metric label");
-    }
-
-    telemetry_batteries::reexports::metrics::counter!(
-        "message_bridge.request_consumed",
-        "client_name" => client_name
-    )
-    .increment(1);
+    let client = Client::from_headers(&headers);
+    client.store(&mut redis, &request_id).await;
+    client.count("message_bridge.request_consumed");
 
     Ok(Json(RequestResponse {
         iv: payload.iv,

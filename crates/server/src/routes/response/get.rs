@@ -6,7 +6,7 @@ use redis::AsyncCommands;
 use schemars::JsonSchema;
 
 use crate::{
-    routes::client_name,
+    routes::client::Client,
     store::Stores,
     utils::{
         handle_redis_error, validate_request_id, RequestPayload, RequestStatus, REQ_STATUS_PREFIX,
@@ -56,18 +56,22 @@ pub(super) async fn handler(
         let response: StoredResponse =
             serde_json::from_slice(&value).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-        let client_name_key = client_name::key(&request_id);
-        let response_label = if response.client_name.is_some() {
-            response.client_name
+        let client = if response.client_name.is_some() {
+            Client::from_stored(
+                response.client_name.as_deref(),
+                response.client_version.as_deref(),
+            )
         } else {
-            redis.get(&client_name_key).await.unwrap_or_default()
+            Client::load(&mut redis, &request_id).await
         };
-        let client_name = client_name::from_stored(response_label.as_deref());
 
         // PUT normally removes the status after storing the response. Retry cleanup here
         // for the partial-write case without failing one-time response delivery.
         if redis
-            .del::<_, ()>(&[format!("{REQ_STATUS_PREFIX}{request_id}"), client_name_key])
+            .del::<_, ()>(&[
+                format!("{REQ_STATUS_PREFIX}{request_id}"),
+                Client::key(&request_id),
+            ])
             .await
             .is_err()
         {
@@ -78,11 +82,7 @@ pub(super) async fn handler(
             );
         }
 
-        telemetry_batteries::reexports::metrics::counter!(
-            "message_bridge.response_consumed",
-            "client_name" => client_name
-        )
-        .increment(1);
+        client.count("message_bridge.response_consumed");
 
         return Ok(Json(Response {
             response: Some(response.payload),

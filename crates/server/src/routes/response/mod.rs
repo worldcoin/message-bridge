@@ -14,8 +14,9 @@ pub(super) const RES_PREFIX: &str = "res:";
 struct StoredResponse {
     #[serde(flatten)]
     payload: RequestPayload,
-    // Optional when reading responses stored by older bridge versions.
+    // Optional for responses stored by older bridge versions.
     client_name: Option<String>,
+    client_version: Option<String>,
 }
 
 pub fn handler(response_body_limit: usize) -> ApiRouter {
