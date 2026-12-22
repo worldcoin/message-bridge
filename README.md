@@ -46,10 +46,6 @@ Redis for the limit before raising it.
 High-level request and response lifecycle metrics are emitted through
 [`telemetry-batteries`](https://github.com/worldcoin/telemetry-batteries). Set
 `OTEL_METRICS_EXPORTER=statsd` to export them to StatsD; metrics are disabled by default.
-Set `DD_SERVICE=wallet-bridge` to preserve the existing Datadog service name and export traces.
-Use `DD_AGENT_HOST` or
-`DD_TRACE_AGENT_URL` to select the Datadog agent. `DD_ENV` and `DD_VERSION` add the
-corresponding tags. These replace the `TELEMETRY_*` variables used by telemetry-batteries 0.4.
 
 ## Moving to a new Redis
 
