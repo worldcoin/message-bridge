@@ -28,7 +28,7 @@ Bridge ->> IDKit: <response>
 
 ### Endpoints
 
-- `POST /request`: Called by IDKit. Initializes a proof verification request.
+- `POST /request`: Called by IDKit. Initializes a proof verification request. The bridge generates a UUID v4 by default. Clients can also supply an opaque, high-entropy `request_id` for retrying the same request after a lost reply.
 - `GET /request/:id`: Called by Authenticator. Used to fetch the proof verification request. One time use.
 - `HEAD /request/:id`: Existence check for a request. `200` if present, `404` otherwise.
 - `PUT /response/:id`: Called by Authenticator. Used to send the proof back to the application.

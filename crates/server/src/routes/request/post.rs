@@ -23,21 +23,13 @@ pub(super) struct CreateRequestBody {
     iv: String,
     /// The encrypted payload (opaque to the bridge).
     payload: String,
-    /// Optional client-supplied `request_id`. When present, the bridge stores
-    /// the request under this key with NX semantics (409 on collision); when
-    /// absent, the bridge generates a UUID v4. Lets the RP address requests by
-    /// any opaque identifier they choose (e.g. an HKDF output) so the bridge
-    /// stays a generic content-addressable single-use store rather than baking
-    /// in any specific application's flow.
+    /// Optional opaque request identifier. A client can choose a unique ID
+    /// before publishing so it can retry the same request if the reply is lost.
+    /// The bridge returns 409 if the request key is already occupied. If this
+    /// field is omitted, the bridge generates a UUID v4.
     ///
-    /// **Entropy is the RP's responsibility.** The bridge enforces length
-    /// bounds and a charset (see `validate_request_id`) but does not check
-    /// cryptographic randomness. A predictable identifier lets a third party
-    /// GETDEL the request before the legitimate consumer does — confidentiality
-    /// still holds because the payload is encrypted, but the single-use
-    /// guarantee is broken. RPs should use a high-entropy source (UUID v4,
-    /// HKDF output, etc.). TODO: enforce a stronger guarantee at the protocol
-    /// layer — e.g. a server-mixed nonce — once we have a clear story for it.
+    /// Clients should use a high-entropy identifier such as a random UUID v4.
+    /// The bridge validates the length and allowed characters.
     #[serde(default)]
     request_id: Option<String>,
     /// Opt-in capability flag. The bridge only surfaces `app_overrides` in the
