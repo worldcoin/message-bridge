@@ -51,6 +51,15 @@ callbacks; a configured URL must be valid (an empty value is invalid). Analytics
 delivery is best-effort and never blocks response delivery. Operational metrics
 and tracing remain enabled independently of callbacks.
 
+## Telemetry configuration
+
+With telemetry-batteries 0.5, configure Datadog traces with `DD_SERVICE` and
+`DD_TRACE_AGENT_URL` (or `DD_AGENT_HOST` and `DD_TRACE_AGENT_PORT`). Enable
+StatsD metrics with `OTEL_METRICS_EXPORTER=statsd`. Set `DD_DOGSTATSD_URL`
+to override the default StatsD address. Deployments using `TELEMETRY_*`
+variables should switch to the [current settings](https://github.com/worldcoin/telemetry-batteries/blob/v0.5.0/README.md#migrating-from-04)
+before deploying this version.
+
 ## Moving to a new Redis
 
 Set `REDIS_FALLBACK_URL` to the old Redis and `REDIS_URL` to the new one. New requests are created in `REDIS_URL` only; every later operation on a request id runs against whichever Redis holds its keys, so requests created before the move finish in the old Redis with the usual single-use guarantees. An id with any key left in the fallback cannot be reused, so `POST /request` with a client-supplied `request_id` also needs the fallback reachable.
