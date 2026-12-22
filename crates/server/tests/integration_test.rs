@@ -475,11 +475,7 @@ async fn test_create_request_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// Client-supplied request_id (POST /request optional `request_id` field).
-// Lets the RP address requests by any opaque ID it chooses (e.g. an HKDF
-// output) so the bridge can be used as a generic content-addressable
-// single-use store without the bridge needing to know the RP's key-derivation
-// scheme.
+// Optional opaque request IDs and collision handling on POST /request.
 // ---------------------------------------------------------------------------
 
 fn fresh_id() -> String {

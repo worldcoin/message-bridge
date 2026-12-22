@@ -5,23 +5,14 @@ use redis::RedisError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const EXPIRE_AFTER_SECONDS: u64 = 900; // Increasing to allow partner verifications.
+pub const EXPIRE_AFTER_SECONDS: u64 = 900;
 pub const REQ_STATUS_PREFIX: &str = "req:status:";
 
-/// Maximum length of a `request_id`.
-///
-/// Whether supplied by the client on `POST /request` or extracted from a route
-/// path. Bounds Redis-key memory and keeps URLs reasonable; 256 is more than
-/// enough for UUIDs (36), HKDF-derived hex (64), and base64-shaped identifiers.
+/// Maximum request ID length, bounding URL and Redis key sizes.
 pub const REQUEST_ID_MAX_LEN: usize = 256;
 
-/// Minimum length of a `request_id`.
-///
-/// Anything shorter is almost certainly a mistake — UUIDs are 36 chars,
-/// UUID-simple is 32, HKDF-derived hex is 64, and base64url of 12 random bytes
-/// is 16. The bound doesn't enforce cryptographic entropy on its own (a 16-char
-/// string of `aaaa…` passes), but it stops trivial typos and obvious attacks;
-/// the RP is responsible for picking high-entropy identifiers.
+/// Minimum request ID length. Clients supplying their own IDs are responsible
+/// for using a high-entropy source.
 pub const REQUEST_ID_MIN_LEN: usize = 16;
 
 /// A per-`app_id` override, this is a temporary workaround that enables smooth rollout of our new World ID app.
